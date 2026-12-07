@@ -47,6 +47,171 @@ const isPosInt = (n: unknown): n is PosInt =>
 export type UintArray = Uint8Array | Uint16Array | Uint32Array
 export type NumberArray = UintArray | number[]
 
+// Above this size, fixed-size tables are too expensive to allocate up front.
+const LAZY_ARRAY_MAX = Math.pow(2, 16)
+
+// The cache tables are logical arrays of `length` positions, but entries are
+// only ever written at indexes that are in use.  A chunked table keeps the
+// logical length without allocating backing storage for every position.
+const CHUNK_SHIFT = 12
+const CHUNK_SIZE = 1 << CHUNK_SHIFT
+const CHUNK_MASK = CHUNK_SIZE - 1
+
+class ChunkedArray<T> {
+  chunks: (T[] | undefined)[] = []
+  readonly length!: number
+  defaultValue: T | undefined
+
+  constructor(length: number, defaultValue?: T) {
+    Object.defineProperty(this, 'length', {
+      value: length,
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    })
+    this.defaultValue = defaultValue
+  }
+
+  get(index: number): T | undefined {
+    const chunk = this.chunks[index >>> CHUNK_SHIFT]
+    return chunk === undefined ?
+        this.defaultValue
+      : (chunk[index & CHUNK_MASK] ?? this.defaultValue)
+  }
+
+  set(index: number, value: T): void {
+    const chunkIndex = index >>> CHUNK_SHIFT
+    let chunk = this.chunks[chunkIndex]
+    if (chunk === undefined) {
+      chunk = this.chunks[chunkIndex] = []
+    }
+    chunk[index & CHUNK_MASK] = value
+  }
+
+  fill(value: T | undefined): this {
+    if (value === this.defaultValue) {
+      this.chunks.length = 0
+    } else {
+      for (let i = 0; i < this.length; i++) {
+        this.set(i, value as T)
+      }
+    }
+    return this
+  }
+
+  slice(start = 0, end = this.length): (T | undefined)[] {
+    start = Math.max(0, start)
+    end = Math.min(this.length, end)
+    const out = new Array<T | undefined>(Math.max(0, end - start))
+    for (let i = start; i < end; i++) {
+      out[i - start] = this.get(i)
+    }
+    return out
+  }
+
+  *[Symbol.iterator](): Generator<T | undefined> {
+    for (let i = 0; i < this.length; i++) {
+      yield this.get(i)
+    }
+  }
+}
+
+class ChunkedNumberArray {
+  chunks: (Uint32Array | undefined)[] = []
+  readonly length!: number
+
+  constructor(length: number) {
+    Object.defineProperty(this, 'length', {
+      value: length,
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    })
+  }
+
+  get(index: number): number {
+    const chunk = this.chunks[index >>> CHUNK_SHIFT]
+    return chunk === undefined ? 0 : chunk[index & CHUNK_MASK]!
+  }
+
+  set(index: number, value: number): void {
+    const chunkIndex = index >>> CHUNK_SHIFT
+    let chunk = this.chunks[chunkIndex]
+    if (chunk === undefined) {
+      chunk = this.chunks[chunkIndex] = new Uint32Array(CHUNK_SIZE)
+    }
+    chunk[index & CHUNK_MASK] = value
+  }
+
+  fill(_value: number): this {
+    this.chunks.length = 0
+    return this
+  }
+
+  slice(start = 0, end = this.length): number[] {
+    start = Math.max(0, start)
+    end = Math.min(this.length, end)
+    const out: number[] = []
+    for (let i = start; i < end; i++) out.push(this.get(i))
+    return out
+  }
+
+  *[Symbol.iterator](): Generator<number> {
+    for (let i = 0; i < this.length; i++) {
+      yield this.get(i)
+    }
+  }
+}
+
+const createKeyValueArray = <T>(max: number): ChunkedArray<T> =>
+  new ChunkedArray<T>(max)
+
+const createNumberArray = (max: number): ChunkedNumberArray =>
+  new ChunkedNumberArray(max)
+
+const createZeroArray = (max: number): ChunkedArray<number> =>
+  new ChunkedArray<number>(max, 0)
+
+const createTimerArray = (
+  max: number,
+): ChunkedArray<undefined | ReturnType<typeof setTimeout>> =>
+  new ChunkedArray<undefined | ReturnType<typeof setTimeout>>(max)
+
+const createArrayView = <T>(
+  storage: {
+    get(index: number): T | undefined
+    set(index: number, value: T): void
+  },
+  length: number,
+): (T | undefined)[] =>
+  new Proxy([] as (T | undefined)[], {
+    get(target, prop, receiver) {
+      if (prop === 'length') return length
+      if (typeof prop === 'string') {
+        const index = +prop
+        if (String(index) === prop) return storage.get(index)
+      }
+      return Reflect.get(target, prop, receiver)
+    },
+    set(target, prop, value, receiver) {
+      if (typeof prop === 'string') {
+        const index = +prop
+        if (String(index) === prop) {
+          storage.set(index, value as T)
+          return true
+        }
+      }
+      return Reflect.set(target, prop, value, receiver)
+    },
+    has(target, prop) {
+      if (typeof prop === 'string') {
+        const index = +prop
+        if (String(index) === prop) return index >= 0 && index < length
+      }
+      return Reflect.has(target, prop)
+    },
+  })
+
 // This is a little bit ridiculous, tbh.
 // The maximum array length is 2^32-1 or thereabouts on most JS impls.
 // And well before that point, you're caching the entire world, I mean,
@@ -82,12 +247,16 @@ class Stack {
   static create(max: number): StackLike {
     const HeapCls = getUintArray(max)
     if (!HeapCls) return []
+    if (max > LAZY_ARRAY_MAX) return []
     Stack.#constructing = true
     const s = new Stack(max, HeapCls)
     Stack.#constructing = false
     return s
   }
-  constructor(max: number, HeapCls: { new (n: number): NumberArray }) {
+  constructor(
+    max: number,
+    HeapCls: { new (n: number): NumberArray },
+  ) {
     // ubq: not measured: only Stack.create() calls the constructor
     if (!Stack.#constructing) {
       throw new TypeError('instantiate Stack using Stack.create(n)')
@@ -1303,18 +1472,20 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
   #moves: number = 0
   #calculatedSize: LRUCache.Size
   #keyMap: Map<K, Index>
-  #keyList: (K | undefined)[]
-  #valList: (V | BackgroundFetch<V> | undefined)[]
-  #next: NumberArray
-  #prev: NumberArray
+  #keyList: ChunkedArray<K>
+  #valList: ChunkedArray<V | BackgroundFetch<V>>
+  #next: ChunkedNumberArray
+  #prev: ChunkedNumberArray
   #head: Index
   #tail: Index
   #free: StackLike
   #disposed?: DisposeTask<K, V>[]
-  #sizes?: ZeroArray
-  #starts?: ZeroArray
-  #ttls?: ZeroArray
-  #autopurgeTimers?: (undefined | ReturnType<typeof setTimeout>)[]
+  #sizes?: ChunkedArray<number>
+  #starts?: ChunkedArray<number>
+  #ttls?: ChunkedArray<number>
+  #autopurgeTimers?: ChunkedArray<
+    undefined | ReturnType<typeof setTimeout>
+  >
 
   #hasDispose: boolean
   #hasFetchMethod: boolean
@@ -1342,10 +1513,10 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       autopurgeTimers: c.#autopurgeTimers,
       sizes: c.#sizes,
       keyMap: c.#keyMap as Map<K, number>,
-      keyList: c.#keyList,
-      valList: c.#valList,
-      next: c.#next,
-      prev: c.#prev,
+      keyList: createArrayView(c.#keyList, c.#max),
+      valList: createArrayView(c.#valList, c.#max),
+      next: createArrayView(c.#next, c.#max),
+      prev: createArrayView(c.#prev, c.#max),
       get head() {
         return c.#head
       },
@@ -1510,16 +1681,10 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     this.#hasFetchMethod = !!fetchMethod
 
     this.#keyMap = new Map()
-    this.#keyList = Array.from({ length: max }).fill(undefined) as (
-      | K
-      | undefined
-    )[]
-    this.#valList = Array.from({ length: max }).fill(undefined) as (
-      | V
-      | undefined
-    )[]
-    this.#next = new UintArray(max)
-    this.#prev = new UintArray(max)
+    this.#keyList = createKeyValueArray<K>(max)
+    this.#valList = createKeyValueArray<V>(max)
+    this.#next = createNumberArray(max)
+    this.#prev = createNumberArray(max)
     this.#head = 0 as Index
     this.#tail = 0 as Index
     this.#free = Stack.create(max)
@@ -1609,27 +1774,25 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
   }
 
   #initializeTTLTracking() {
-    const ttls = new ZeroArray(this.#max)
-    const starts = new ZeroArray(this.#max)
+    const ttls = createZeroArray(this.#max)
+    const starts = createZeroArray(this.#max)
     this.#ttls = ttls
     this.#starts = starts
     const purgeTimers =
       this.ttlAutopurge ?
-        Array.from<undefined | ReturnType<typeof setTimeout>>({
-          length: this.#max,
-        })
+        createTimerArray(this.#max)
       : undefined
     this.#autopurgeTimers = purgeTimers
 
     this.#setItemTTL = (index, ttl, start = this.#perf.now()) => {
-      starts[index] = ttl !== 0 ? start : 0
-      ttls[index] = ttl
+      starts.set(index, ttl !== 0 ? start : 0)
+      ttls.set(index, ttl)
       setPurgeTimer(index, ttl)
     }
 
     this.#updateItemAge = index => {
-      starts[index] = ttls[index] !== 0 ? this.#perf.now() : 0
-      setPurgeTimer(index, ttls[index])
+      starts.set(index, ttls.get(index) !== 0 ? this.#perf.now() : 0)
+      setPurgeTimer(index, ttls.get(index))
     }
 
     // clear out the purge timer if we're setting TTL to 0, and
@@ -1640,9 +1803,9 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       !this.ttlAutopurge ?
         () => {}
       : (index: Index, ttl?: number) => {
-          if (purgeTimers?.[index]) {
-            clearTimeout(purgeTimers[index])
-            purgeTimers[index] = undefined
+          if (purgeTimers?.get(index)) {
+            clearTimeout(purgeTimers.get(index))
+            purgeTimers.set(index, undefined)
           }
           if (ttl && ttl !== 0 && purgeTimers) {
             // setTimeout delays above 2^31-1 overflow, and fire after 1ms.
@@ -1651,8 +1814,8 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
             const delay = Math.min(ttl + 1, 2 ** 31 - 1)
             const t = setTimeout(() => {
               if (this.#isStale(index)) {
-                this.#delete(this.#keyList[index] as K, 'expire')
-                purgeTimers[index] = undefined
+                this.#delete(this.#keyList.get(index) as K, 'expire')
+                purgeTimers.set(index, undefined)
               } else {
                 // if the timer fired exactly at the ttl (ttl === 2^31-1),
                 // the item is stale 1ms from now, not right now.
@@ -1663,14 +1826,14 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
             if (t.unref) {
               t.unref()
             }
-            purgeTimers[index] = t
+            purgeTimers.set(index, t)
           }
         }
 
     this.#statusTTL = (status, index) => {
-      if (ttls[index]) {
-        const ttl = ttls[index]
-        const start = starts[index]
+      const ttl = ttls.get(index)
+      if (ttl) {
+        const start = starts.get(index)
         // ubq: not measured: an entry with a ttl always has a start
         if (!ttl || !start) {
           return
@@ -1707,8 +1870,8 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       return getRemainingTTL(index)
     }
     const getRemainingTTL = (index: Index) => {
-      const ttl = ttls[index]
-      const start = starts[index]
+      const ttl = ttls.get(index)
+      const start = starts.get(index)
       if (!ttl || !start) {
         return Infinity
       }
@@ -1717,8 +1880,8 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     }
 
     this.#isStale = index => {
-      const s = starts[index]
-      const t = ttls[index]
+      const s = starts.get(index)
+      const t = ttls.get(index)
       return !!t && !!s && (cachedNow || getNow()) - s > t
     }
   }
@@ -1737,12 +1900,12 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
   #isStale: (index: Index) => boolean = () => false
 
   #initializeSizeTracking() {
-    const sizes = new ZeroArray(this.#max)
+    const sizes = createZeroArray(this.#max)
     this.#calculatedSize = 0
     this.#sizes = sizes
     this.#removeItemSize = index => {
-      this.#calculatedSize -= sizes[index] as number
-      sizes[index] = 0
+      this.#calculatedSize -= sizes.get(index) ?? 0
+      sizes.set(index, 0)
     }
     this.#requireSize = (k, v, size, sizeCalculation) => {
       if (!isPosInt(size)) {
@@ -1780,14 +1943,14 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       size: LRUCache.Size,
       status?: LRUCache.Status<K, V, FC>,
     ) => {
-      sizes[index] = size
+      sizes.set(index, size)
       if (this.#maxSize) {
-        const maxSize = this.#maxSize - sizes[index]
+        const maxSize = this.#maxSize - size
         while (this.#calculatedSize > maxSize) {
           this.#evict(true)
         }
       }
-      this.#calculatedSize += sizes[index]
+      this.#calculatedSize += size
       if (status) {
         status.entrySize = size
         status.totalCalculatedSize = this.#calculatedSize
@@ -1855,7 +2018,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
         if (i === this.#head) {
           break
         } else {
-          i = this.#prev[i] as Index
+          i = this.#prev.get(i) as Index
         }
       }
     }
@@ -1886,7 +2049,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
         if (i === this.#tail) {
           break
         } else {
-          i = this.#next[i] as Index
+          i = this.#next.get(i) as Index
         }
       }
     }
@@ -1895,7 +2058,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
   #isValidIndex(index: Index) {
     return (
       index !== undefined &&
-      this.#keyMap.get(this.#keyList[index] as K) === index
+      this.#keyMap.get(this.#keyList.get(index) as K) === index
     )
   }
 
@@ -1905,12 +2068,14 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
    */
   *entries() {
     for (const i of this.#indexes()) {
+      const v = this.#valList.get(i)
+      const k = this.#keyList.get(i)
       if (
-        this.#valList[i] !== undefined &&
-        this.#keyList[i] !== undefined &&
-        !this.#isBackgroundFetch(this.#valList[i])
+        v !== undefined &&
+        k !== undefined &&
+        !this.#isBackgroundFetch(v)
       ) {
-        yield [this.#keyList[i], this.#valList[i]] as [K, V]
+        yield [k, v] as [K, V]
       }
     }
   }
@@ -1923,12 +2088,14 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
    */
   *rentries() {
     for (const i of this.#rindexes()) {
+      const v = this.#valList.get(i)
+      const k = this.#keyList.get(i)
       if (
-        this.#valList[i] !== undefined &&
-        this.#keyList[i] !== undefined &&
-        !this.#isBackgroundFetch(this.#valList[i])
+        v !== undefined &&
+        k !== undefined &&
+        !this.#isBackgroundFetch(v)
       ) {
-        yield [this.#keyList[i], this.#valList[i]]
+        yield [k, v]
       }
     }
   }
@@ -1939,8 +2106,8 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
    */
   *keys() {
     for (const i of this.#indexes()) {
-      const k = this.#keyList[i]
-      if (k !== undefined && !this.#isBackgroundFetch(this.#valList[i])) {
+      const k = this.#keyList.get(i)
+      if (k !== undefined && !this.#isBackgroundFetch(this.#valList.get(i))) {
         yield k
       }
     }
@@ -1954,8 +2121,8 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
    */
   *rkeys() {
     for (const i of this.#rindexes()) {
-      const k = this.#keyList[i]
-      if (k !== undefined && !this.#isBackgroundFetch(this.#valList[i])) {
+      const k = this.#keyList.get(i)
+      if (k !== undefined && !this.#isBackgroundFetch(this.#valList.get(i))) {
         yield k
       }
     }
@@ -1967,9 +2134,9 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
    */
   *values() {
     for (const i of this.#indexes()) {
-      const v = this.#valList[i]
-      if (v !== undefined && !this.#isBackgroundFetch(this.#valList[i])) {
-        yield this.#valList[i] as V
+      const v = this.#valList.get(i)
+      if (v !== undefined && !this.#isBackgroundFetch(v)) {
+        yield v as V
       }
     }
   }
@@ -1982,9 +2149,9 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
    */
   *rvalues() {
     for (const i of this.#rindexes()) {
-      const v = this.#valList[i]
-      if (v !== undefined && !this.#isBackgroundFetch(this.#valList[i])) {
-        yield this.#valList[i]
+      const v = this.#valList.get(i)
+      if (v !== undefined && !this.#isBackgroundFetch(v)) {
+        yield v
       }
     }
   }
@@ -2013,11 +2180,12 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     getOptions: LRUCache.GetOptions<K, V, FC> = {},
   ) {
     for (const i of this.#indexes()) {
-      const v = this.#valList[i]
+      const v = this.#valList.get(i)
       const value = this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v
       if (value === undefined) continue
-      if (fn(value, this.#keyList[i] as K, this)) {
-        return this.#get(this.#keyList[i] as K, getOptions)
+      const k = this.#keyList.get(i) as K
+      if (fn(value, k, this)) {
+        return this.#get(k, getOptions)
       }
     }
   }
@@ -2038,10 +2206,10 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     thisp: unknown = this,
   ) {
     for (const i of this.#indexes()) {
-      const v = this.#valList[i]
+      const v = this.#valList.get(i)
       const value = this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v
       if (value === undefined) continue
-      fn.call(thisp, value, this.#keyList[i] as K, this)
+      fn.call(thisp, value, this.#keyList.get(i) as K, this)
     }
   }
 
@@ -2054,10 +2222,10 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     thisp: unknown = this,
   ) {
     for (const i of this.#rindexes()) {
-      const v = this.#valList[i]
+      const v = this.#valList.get(i)
       const value = this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v
       if (value === undefined) continue
-      fn.call(thisp, value, this.#keyList[i] as K, this)
+      fn.call(thisp, value, this.#keyList.get(i) as K, this)
     }
   }
 
@@ -2069,7 +2237,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     let deleted = false
     for (const i of this.#rindexes({ allowStale: true, once: false })) {
       if (this.#isStale(i)) {
-        this.#delete(this.#keyList[i] as K, 'expire')
+        this.#delete(this.#keyList.get(i) as K, 'expire')
         deleted = true
       }
     }
@@ -2091,14 +2259,14 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
   info(key: K): LRUCache.Entry<V> | undefined {
     const i = this.#keyMap.get(key)
     if (i === undefined) return undefined
-    const v = this.#valList[i]
+    const v = this.#valList.get(i)
     const value: V | undefined =
       this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v
     if (value === undefined) return undefined
     const entry: LRUCache.Entry<V> = { value }
     if (this.#ttls && this.#starts) {
-      const ttl = this.#ttls[i]
-      const start = this.#starts[i]
+      const ttl = this.#ttls.get(i)
+      const start = this.#starts.get(i)
       if (ttl && start) {
         const remain = ttl - (this.#perf.now() - start)
         entry.ttl = remain
@@ -2106,7 +2274,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       }
     }
     if (this.#sizes) {
-      entry.size = this.#sizes[i]
+      entry.size = this.#sizes.get(i)
     }
     return entry
   }
@@ -2127,21 +2295,21 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
   dump() {
     const arr: [K, LRUCache.Entry<V>][] = []
     for (const i of this.#indexes({ allowStale: true })) {
-      const key = this.#keyList[i]
-      const v = this.#valList[i]
+      const key = this.#keyList.get(i)
+      const v = this.#valList.get(i)
       const value: V | undefined =
         this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v
       if (value === undefined || key === undefined) continue
       const entry: LRUCache.Entry<V> = { value }
       if (this.#ttls && this.#starts) {
-        entry.ttl = this.#ttls[i]
+        entry.ttl = this.#ttls.get(i)
         // always dump the start relative to a portable timestamp
         // it's ok for this to be a bit slow, it's a rare operation.
-        const age = this.#perf.now() - (this.#starts[i] as number)
+        const age = this.#perf.now() - (this.#starts.get(i) as number)
         entry.start = Math.floor(Date.now() - age)
       }
       if (this.#sizes) {
-        entry.size = this.#sizes[i]
+        entry.size = this.#sizes.get(i)
       }
       arr.unshift([key, entry])
     }
@@ -2274,11 +2442,11 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
         : this.#free.length !== 0 ? this.#free.pop()
         : this.#size === this.#max ? this.#evict(false)
         : this.#size) as Index
-      this.#keyList[index] = k
-      this.#valList[index] = v
+      this.#keyList.set(index, k)
+      this.#valList.set(index, v)
       this.#keyMap.set(k, index)
-      this.#next[this.#tail] = index
-      this.#prev[index] = this.#tail
+      this.#next.set(this.#tail, index)
+      this.#prev.set(index, this.#tail)
       this.#tail = index
       this.#size++
       this.#addItemSize(index, size, status)
@@ -2291,7 +2459,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       // update
       // might be updating a background fetch!
       this.#moveToTail(index)
-      const oldVal = this.#valList[index]!
+      const oldVal = this.#valList.get(index)!
       if (v !== oldVal) {
         if (this.#isBackgroundFetch(oldVal)) {
           if (oldVal !== bf) {
@@ -2319,7 +2487,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
         }
         this.#removeItemSize(index)
         this.#addItemSize(index, size, status)
-        this.#valList[index] = v
+        this.#valList.set(index, v)
         if (!isBF) {
           const oldValue =
             oldVal && this.#isBackgroundFetch(oldVal) ?
@@ -2376,7 +2544,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
   pop(): V | undefined {
     try {
       while (this.#size) {
-        const val = this.#valList[this.#head]
+        const val = this.#valList.get(this.#head)
         this.#evict(true)
         if (this.#isBackgroundFetch(val)) {
           if (val.__staleWhileFetching !== undefined) {
@@ -2400,8 +2568,8 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
   #evict(free: boolean) {
     const head = this.#head
     this.#moves++
-    const k = this.#keyList[head]!
-    const v = this.#valList[head]!
+    const k = this.#keyList.get(head)!
+    const v = this.#valList.get(head)!
     const isBF = this.#isBackgroundFetch(v)
     if (isBF) {
       v.__abortController.abort(new Error('evicted'))
@@ -2419,21 +2587,22 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       }
     }
     this.#removeItemSize(head)
-    if (this.#autopurgeTimers?.[head]) {
-      clearTimeout(this.#autopurgeTimers[head])
-      this.#autopurgeTimers[head] = undefined
+    const timer = this.#autopurgeTimers?.get(head)
+    if (timer) {
+      clearTimeout(timer)
+      this.#autopurgeTimers?.set(head, undefined)
     }
     // if we aren't about to use the index, then null these out
     if (free) {
-      this.#keyList[head] = undefined
-      this.#valList[head] = undefined
+      this.#keyList.set(head, undefined as unknown as K)
+      this.#valList.set(head, undefined as unknown as V)
       this.#free.push(head)
     }
     if (this.#size === 1) {
       this.#head = this.#tail = 0 as Index
       this.#free.length = 0
     } else {
-      this.#head = this.#next[head] as Index
+      this.#head = this.#next.get(head) as Index
     }
     this.#keyMap.delete(k)
     this.#size--
@@ -2475,7 +2644,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     const { updateAgeOnHas = this.updateAgeOnHas } = hasOptions
     const index = this.#keyMap.get(k)
     if (index !== undefined) {
-      const v = this.#valList[index]
+      const v = this.#valList.get(index)
       if (
         this.#isBackgroundFetch(v) &&
         v.__staleWhileFetching === undefined
@@ -2532,7 +2701,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       if (status) status.peek = index === undefined ? 'miss' : 'stale'
       return undefined
     }
-    const v = this.#valList[index]
+    const v = this.#valList.get(index)
     const val = this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v
     if (status) {
       if (val !== undefined) {
@@ -2551,7 +2720,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     options: LRUCache.FetchOptions<K, V, FC>,
     context: FC,
   ): BackgroundFetch<V> {
-    const v = index === undefined ? undefined : this.#valList[index]
+    const v = index === undefined ? undefined : this.#valList.get(index)
     if (this.#isBackgroundFetch(v)) {
       return v
     }
@@ -2604,11 +2773,14 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       // if nothing else has been written there but we're set to update the
       // cache and ignore the abort, or if it's still pending on this specific
       // background request, then write it to the cache.
-      const vl = this.#valList[index as Index]
+      const vl = this.#valList.get(index as Index)
       if (vl === p || (vl === undefined && ignoreAbort && updateCache)) {
         if (v === undefined) {
           if (bf.__staleWhileFetching !== undefined) {
-            this.#valList[index as Index] = bf.__staleWhileFetching
+            this.#valList.set(
+              index as Index,
+              bf.__staleWhileFetching as V,
+            )
           } else {
             this.#delete(k, 'fetch')
           }
@@ -2637,7 +2809,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
         allowStaleAborted || options.allowStaleOnFetchRejection
       const noDelete = allowStale || options.noDeleteOnFetchRejection
       const bf = p as BackgroundFetch<V>
-      if (this.#valList[index as Index] === p) {
+      if (this.#valList.get(index as Index) === p) {
         // if we allow stale on fetch rejections, then we need to ensure that
         // the stale value is not removed from the cache when the fetch fails.
         // With no stale value, keep the entry only while an aborted
@@ -2653,7 +2825,10 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
           // since we are done with the promise at this point.
           // leave it untouched if we're still waiting for an
           // aborted background fetch that hasn't yet returned.
-          this.#valList[index as Index] = bf.__staleWhileFetching
+          this.#valList.set(
+            index as Index,
+            bf.__staleWhileFetching as V,
+          )
         }
       }
       if (allowStale) {
@@ -2670,13 +2845,13 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     // fetchMethod failed. Drop the pending promise, so that the next
     // fetch() calls the fetchMethod again.
     const lateFail = () => {
-      if (this.#valList[index as Index] !== p) return
+      if (this.#valList.get(index as Index) !== p) return
       const bf = p as BackgroundFetch<V>
       const noDelete =
         options.noDeleteOnFetchRejection ||
         options.allowStaleOnFetchRejection
       if (noDelete && bf.__staleWhileFetching !== undefined) {
-        this.#valList[index as Index] = bf.__staleWhileFetching
+        this.#valList.set(index as Index, bf.__staleWhileFetching as V)
       } else {
         this.#delete(k, 'fetch')
       }
@@ -2732,7 +2907,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       // in the lru queue, as it has not yet been "used". Also, we don't
       // need to worry about evicting for size, because a background fetch
       // over a stale value is treated as the same size as its stale value.
-      this.#valList[index] = bf
+      this.#valList.set(index, bf)
     }
     return bf
   }
@@ -2935,7 +3110,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       return (p.__returned = p)
     } else {
       // in cache, maybe already fetching
-      const v = this.#valList[index]
+      const v = this.#valList.get(index)
       if (this.#isBackgroundFetch(v)) {
         const stale = allowStale && v.__staleWhileFetching !== undefined
         if (status) {
@@ -3141,7 +3316,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       if (status) status.get = 'miss'
       return undefined
     }
-    const value = this.#valList[index]
+    const value = this.#valList.get(index)
     const fetching = this.#isBackgroundFetch(value)
     if (status) this.#statusTTL(status, index)
     if (this.#isStale(index)) {
@@ -3179,8 +3354,8 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
   }
 
   #connect(p: Index, n: Index) {
-    this.#prev[n] = p
-    this.#next[p] = n
+    this.#prev.set(n, p)
+    this.#next.set(p, n)
   }
 
   #moveToTail(index: Index): void {
@@ -3195,11 +3370,11 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     if (index !== this.#tail) {
       this.#moves++
       if (index === this.#head) {
-        this.#head = this.#next[index] as Index
+        this.#head = this.#next.get(index) as Index
       } else {
         this.#connect(
-          this.#prev[index] as Index,
-          this.#next[index] as Index,
+          this.#prev.get(index) as Index,
+          this.#next.get(index) as Index,
         )
       }
       this.#connect(this.#tail, index)
@@ -3229,9 +3404,10 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     if (this.#size !== 0) {
       const index = this.#keyMap.get(k)
       if (index !== undefined) {
-        if (this.#autopurgeTimers?.[index]) {
-          clearTimeout(this.#autopurgeTimers[index])
-          this.#autopurgeTimers[index] = undefined
+        const timer = this.#autopurgeTimers?.get(index)
+        if (timer) {
+          clearTimeout(timer)
+          this.#autopurgeTimers?.set(index, undefined)
         }
         deleted = true
         this.#moves++
@@ -3239,7 +3415,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
           this.#clear(reason)
         } else {
           this.#removeItemSize(index)
-          const v = this.#valList[index]
+          const v = this.#valList.get(index)
           const isBF = this.#isBackgroundFetch(v)
           if (isBF) {
             v.__abortController.abort(new Error('deleted'))
@@ -3257,17 +3433,17 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
             }
           }
           this.#keyMap.delete(k)
-          this.#keyList[index] = undefined
-          this.#valList[index] = undefined
+          this.#keyList.set(index, undefined as unknown as K)
+          this.#valList.set(index, undefined as unknown as V)
           if (index === this.#tail) {
-            this.#tail = this.#prev[index] as Index
+            this.#tail = this.#prev.get(index) as Index
           } else if (index === this.#head) {
-            this.#head = this.#next[index] as Index
+            this.#head = this.#next.get(index) as Index
           } else {
-            const pi = this.#prev[index] as number
-            this.#next[pi] = this.#next[index] as number
-            const ni = this.#next[index] as number
-            this.#prev[ni] = this.#prev[index] as number
+            const pi = this.#prev.get(index) as number
+            this.#next.set(pi as Index, this.#next.get(index) as number)
+            const ni = this.#next.get(index) as number
+            this.#prev.set(ni as Index, this.#prev.get(index) as number)
           }
           this.#size--
           this.#free.push(index)
@@ -3293,14 +3469,19 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
   #clear(reason: LRUCache.DisposeReason) {
     this.#moves++
     for (const index of this.#rindexes({ allowStale: true })) {
-      const v = this.#valList[index]
+      const timer = this.#autopurgeTimers?.get(index)
+      if (timer) {
+        clearTimeout(timer)
+        this.#autopurgeTimers?.set(index, undefined)
+      }
+      const v = this.#valList.get(index)
       const isBF = this.#isBackgroundFetch(v)
       if (isBF) {
         v.__abortController.abort(new Error('deleted'))
       }
       const oldValue = isBF ? v.__staleWhileFetching : v
       if (oldValue !== undefined) {
-        const k = this.#keyList[index]
+        const k = this.#keyList.get(index)
         if (this.#hasDispose) {
           this.#dispose?.(oldValue, k as K, reason)
         }
@@ -3316,9 +3497,6 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     if (this.#ttls && this.#starts) {
       this.#ttls.fill(0)
       this.#starts.fill(0)
-      for (const t of this.#autopurgeTimers ?? []) {
-        if (t !== undefined) clearTimeout(t)
-      }
       this.#autopurgeTimers?.fill(undefined)
     }
     if (this.#sizes) {
