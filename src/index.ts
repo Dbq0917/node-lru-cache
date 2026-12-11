@@ -112,6 +112,17 @@ export type BackgroundFetch<V> = Promise<V | undefined> & {
   __staleWhileFetching: V | undefined
 }
 
+type FetchWaitState = {
+  refs: number
+  settled: boolean
+  listeners: Set<{
+    signal: AbortSignal
+    onAbort: () => void
+  }>
+}
+
+const fetchWaitStates = new WeakMap<object, FetchWaitState>()
+
 export type DisposeTask<K, V> = [
   value: V,
   key: K,
@@ -835,6 +846,8 @@ export namespace LRUCache {
      *
      * This may be overridden by passing an options object to `cache.get()`.
      * The `cache.has()` method will always return `false` for stale items.
+     * `fetch()` only returns a previous value while it is still within
+     * its TTL; a value that has expired is never returned.
      *
      * Only relevant if a ttl is set.
      */
@@ -1064,6 +1077,9 @@ export namespace LRUCache {
      * `fetch()` will resolve to `undefined`. Ie, all `fetchMethod` errors are
      * suppressed.
      *
+     * A value whose TTL has expired is not available as stale data. It is
+     * never returned by this option.
+     *
      * Implies `noDeleteOnFetchRejection`.
      *
      * This may be set in calls to `fetch()`, or defaulted on the constructor,
@@ -1104,6 +1120,9 @@ export namespace LRUCache {
      * console.log(await result) // { some: 'data' }
      * console.log(cache.get('https://example.com/')) // { other: 'thing' }
      * ```
+     *
+     * A value whose TTL has expired is not available as stale data. It is
+     * never returned by this option.
      */
     allowStaleOnFetchAbort?: boolean
 
@@ -1153,14 +1172,18 @@ export namespace LRUCache {
     ignoreFetchAbort?: boolean
 
     /**
-     * When {@link LRUCache#fetch} refreshes an entry that has a stale value,
+     * When {@link LRUCache#fetch} refreshes an entry that has a previous
+     * value that is still within its TTL,
      * and the {@link OptionsBase.fetchMethod} has not settled after this many
-     * milliseconds, resolve the `fetch()` to the stale value.
+     * milliseconds, resolve the `fetch()` to that previous value.
      *
      * The fetch continues in the background and updates the cache when it
      * resolves. Until then, other `fetch()` calls for the same key resolve to
-     * the stale value at once. If it rejects, the next `fetch()` calls the
+     * the previous value at once. If it rejects, the next `fetch()` calls the
      * `fetchMethod` again.
+     *
+     * A value whose TTL has expired is never returned. If the previous value
+     * expires while the refresh is running, callers wait for the fresh result.
      *
      * Entries with no stale value are not affected: their `fetch()` waits
      * for the `fetchMethod` as usual. The `AbortSignal` passed to the
@@ -2604,6 +2627,152 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     return val
   }
 
+  /**
+   * A stale value is only usable as a fallback while the entry it came
+   * from has not expired.  Once the TTL has passed, callers must wait
+   * for a fresh result (or fail) rather than receiving the old value.
+   */
+  #fetchValueIfFresh(index: Index | undefined, value: V | undefined) {
+    if (value === undefined) return undefined
+    if (index !== undefined && this.#isStale(index)) return undefined
+    return value
+  }
+
+  #fetchWaitState(p: BackgroundFetch<V>): FetchWaitState {
+    let state = fetchWaitStates.get(p)
+    if (!state) {
+      state = { refs: 0, settled: false, listeners: new Set() }
+      fetchWaitStates.set(p, state)
+      const settle = () => {
+        const s = fetchWaitStates.get(p)
+        // ubq: not measured: each fetch creates one state and settles once
+        if (!s || s.settled) return
+        s.settled = true
+        for (const l of s.listeners) {
+          l.signal.removeEventListener('abort', l.onAbort)
+        }
+        s.listeners.clear()
+        s.refs = 0
+      }
+      p.then(settle, settle)
+    }
+    return state
+  }
+
+  /**
+   * Attach a caller to a shared background fetch.
+   *
+   * The underlying fetch is cancelled only when every caller that is
+   * still interested has gone away.  An abort of one caller settles
+   * only that caller's promise, while the remaining callers continue
+   * to wait for the same result.  New callers can join the in-flight
+   * fetch at any time before it settles.
+   */
+  #trackFetch(
+    p: BackgroundFetch<V>,
+    options: LRUCache.FetchOptions<K, V, FC>,
+    index: Index | undefined,
+    stale: V | undefined,
+    status: LRUCache.Status<K, V, FC> | undefined,
+    wait: boolean,
+  ): Promise<V | undefined> | V | undefined {
+    const state = this.#fetchWaitState(p)
+    if (state.settled) {
+      return wait ? p : stale
+    }
+    state.refs++
+
+    const { signal } = options
+    const entry =
+      signal === undefined ? undefined : (
+        {
+          signal,
+          // ubq: not measured: replaced before the listener is registered
+          onAbort: () => {},
+        }
+      )
+
+    let active = true
+    const removeListener = () => {
+      // ubq: not measured: only callers with a signal reach this path
+      if (!entry) return
+      entry.signal.removeEventListener('abort', entry.onAbort)
+      state.listeners.delete(entry)
+    }
+    const release = (reason: unknown) => {
+      // ubq: not measured: an abort signal dispatches at most once
+      if (!active) return
+      active = false
+      removeListener()
+      if (!state.settled && --state.refs === 0) {
+        p.__abortController.abort(reason)
+      }
+    }
+
+    if (!wait) {
+      if (entry) {
+        entry.onAbort = () => release(entry.signal.reason)
+        state.listeners.add(entry)
+        if (entry.signal.aborted) {
+          entry.onAbort()
+        } else {
+          entry.signal.addEventListener('abort', entry.onAbort)
+        }
+      }
+      return stale
+    }
+
+    p.__returned = p
+    if (!entry) return p
+
+    return new Promise<V | undefined>((resolve, reject) => {
+      let done = false
+      const finish = (
+        fn: (v: V | undefined) => void,
+        v: V | undefined,
+      ) => {
+        if (done) return
+        done = true
+        active = false
+        removeListener()
+        fn(v)
+      }
+
+      entry.onAbort = () => {
+        // ubq: not measured: the listener is removed when it settles
+        if (done) return
+        const reason = entry.signal.reason
+        release(reason)
+        if (status) {
+          status.fetchAborted = true
+          status.fetchError = reason as Error
+        }
+        if (options.ignoreFetchAbort && !options.allowStaleOnFetchAbort) {
+          if (status) status.fetchAbortIgnored = true
+          return
+        }
+        if (options.allowStaleOnFetchAbort) {
+          const v = this.#fetchValueIfFresh(index, p.__staleWhileFetching)
+          if (v !== undefined && status) status.returnedStale = true
+          finish(resolve, v)
+        } else {
+          finish(reject, reason as V | undefined)
+        }
+      }
+
+      state.listeners.add(entry)
+      if (entry.signal.aborted) {
+        entry.onAbort()
+      } else {
+        entry.signal.addEventListener('abort', entry.onAbort)
+      }
+      p.then(
+        v => finish(resolve, v),
+        er => finish(reject, er as V | undefined),
+      )
+    })
+  }
+
   #backgroundFetch(
     k: K,
     index: Index | undefined,
@@ -2616,21 +2785,15 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     }
 
     const ac = new AbortController()
-    const { signal } = options
-    // Pass along an abort from their signal. Stop listening to both
-    // signals when the fetch settles or our AC aborts. If not, a
-    // long-lived signal keeps each handler, and everything in this
-    // scope, until it aborts.
-    const onSignalAbort = () => ac.abort(signal?.reason)
+    // Caller signals are attached to their own fetch() calls, not to
+    // the shared background fetch. This lets one caller cancel without
+    // cancelling the result that every other caller is waiting for.
+    if (options.signal?.aborted) {
+      ac.abort(options.signal.reason)
+    }
     let onAbort: (() => void) | undefined
     const stopListening = () => {
-      signal?.removeEventListener('abort', onSignalAbort)
       if (onAbort) ac.signal.removeEventListener('abort', onAbort)
-    }
-    if (signal?.aborted) {
-      ac.abort(signal.reason)
-    } else {
-      signal?.addEventListener('abort', onSignalAbort)
     }
 
     const fetchOpts = {
@@ -2655,11 +2818,17 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       // keep listening after a timeout, so that an abort still gets to
       // the fetchMethod, which has not settled.
       if (timedOut && !updateCache) {
+        const stale = this.#fetchValueIfFresh(
+          index,
+          (p as BackgroundFetch<V>).__staleWhileFetching,
+        )
         if (options.status) {
           options.status.fetchTimedOut = true
-          options.status.returnedStale = true
+          if (stale !== undefined) {
+            options.status.returnedStale = true
+          }
         }
-        return (p as BackgroundFetch<V>).__staleWhileFetching
+        return stale
       }
       stopListening()
       const { aborted } = ac.signal
@@ -2713,10 +2882,18 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     const fetchFail = (er: unknown, proceed: boolean): V | undefined => {
       const { aborted } = ac.signal
       const allowStaleAborted = aborted && options.allowStaleOnFetchAbort
-      const allowStale =
-        allowStaleAborted || options.allowStaleOnFetchRejection
-      const noDelete = allowStale || options.noDeleteOnFetchRejection
       const bf = p as BackgroundFetch<V>
+      const stale = this.#fetchValueIfFresh(index, bf.__staleWhileFetching)
+      const allowStaleRejection =
+        options.allowStaleOnFetchRejection && stale !== undefined
+      const allowStale = allowStaleAborted || allowStaleRejection
+      const expired =
+        bf.__staleWhileFetching !== undefined && stale === undefined
+      const noDelete =
+        allowStaleAborted ||
+        (!expired &&
+          (options.allowStaleOnFetchRejection ||
+            options.noDeleteOnFetchRejection))
       if (this.#valList[index as Index] === p) {
         // if we allow stale on fetch rejections, then we need to ensure that
         // the stale value is not removed from the cache when the fetch fails.
@@ -2737,10 +2914,10 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
         }
       }
       if (allowStale) {
-        if (options.status && bf.__staleWhileFetching !== undefined) {
+        if (options.status && stale !== undefined) {
           options.status.returnedStale = true
         }
-        return bf.__staleWhileFetching
+        return stale
       } else if (bf.__returned === bf) {
         throw er
       }
@@ -2753,9 +2930,14 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       stopListening()
       if (this.#valList[index as Index] !== p) return
       const bf = p as BackgroundFetch<V>
+      const expired =
+        bf.__staleWhileFetching !== undefined &&
+        this.#fetchValueIfFresh(index, bf.__staleWhileFetching) ===
+          undefined
       const noDelete =
-        options.noDeleteOnFetchRejection ||
-        options.allowStaleOnFetchRejection
+        !expired &&
+        (options.noDeleteOnFetchRejection ||
+          options.allowStaleOnFetchRejection)
       if (noDelete && bf.__staleWhileFetching !== undefined) {
         this.#valList[index as Index] = bf.__staleWhileFetching
       } else {
@@ -2770,8 +2952,16 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       const fmp = this.#fetchMethod?.(k, v, fetchOpts)
       let timer: ReturnType<typeof setTimeout> | undefined
       const { staleFetchTimeout } = options
-      if (staleFetchTimeout && v !== undefined && fmp instanceof Promise) {
+      if (
+        staleFetchTimeout &&
+        this.#fetchValueIfFresh(index, v) !== undefined &&
+        this.getRemainingTTL(k) > staleFetchTimeout &&
+        fmp instanceof Promise
+      ) {
         timer = setTimeout(() => {
+          // The value may have expired while the refresh was running.
+          // ubq: not measured: the timer is only set if the TTL covers it
+          if (this.#fetchValueIfFresh(index, v) === undefined) return
           timedOut = true
           res(undefined)
           res = v => cb(v, true)
@@ -2838,6 +3028,7 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       // over a stale value is treated as the same size as its stale value.
       this.#valList[index] = bf
     }
+    this.#fetchWaitState(bf)
     return bf
   }
 
@@ -3038,17 +3229,27 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
     if (index === undefined) {
       if (status) status.fetch = 'miss'
       const p = this.#backgroundFetch(k, index, options, context as FC)
-      return (p.__returned = p)
+      return this.#trackFetch(p, options, index, undefined, status, true)
     } else {
       // in cache, maybe already fetching
       const v = this.#valList[index]
       if (this.#isBackgroundFetch(v)) {
-        const stale = allowStale && v.__staleWhileFetching !== undefined
+        const stale =
+          allowStale &&
+          this.#fetchValueIfFresh(index, v.__staleWhileFetching) !==
+            undefined
         if (status) {
           status.fetch = 'inflight'
           if (stale) status.returnedStale = true
         }
-        return stale ? v.__staleWhileFetching : (v.__returned = v)
+        return this.#trackFetch(
+          v,
+          options,
+          index,
+          stale ? v.__staleWhileFetching : undefined,
+          status,
+          !stale,
+        )
       }
 
       // if we force a refresh, that means do NOT serve the cached value,
@@ -3068,12 +3269,22 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
       // refresh the cache.
       const p = this.#backgroundFetch(k, index, options, context as FC)
       const hasStale = p.__staleWhileFetching !== undefined
-      const staleVal = hasStale && allowStale
+      const staleVal =
+        hasStale &&
+        allowStale &&
+        this.#fetchValueIfFresh(index, p.__staleWhileFetching) !==
+          undefined
       if (status) {
         status.fetch = isStale ? 'stale' : 'refresh'
-        if (staleVal && isStale) status.returnedStale = true
       }
-      return staleVal ? p.__staleWhileFetching : (p.__returned = p)
+      return this.#trackFetch(
+        p,
+        options,
+        index,
+        staleVal ? p.__staleWhileFetching : undefined,
+        status,
+        !staleVal,
+      )
     }
   }
 
@@ -3257,7 +3468,10 @@ export class LRUCache<K extends {}, V extends {}, FC = unknown> {
           this.#delete(k, 'expire')
         }
         if (status) status.get = 'stale'
-        if (allowStale) {
+        // With a fetchMethod, an expired value is only a fallback while
+        // a refresh is actually in flight. Once the refresh is gone, a
+        // plain read must not bring the expired value back.
+        if (allowStale && !this.#hasFetchMethod) {
           if (status) status.returnedStale = true
           return value
         }

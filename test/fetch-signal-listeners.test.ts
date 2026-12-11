@@ -81,7 +81,7 @@ test('abort mid-fetch with allowStaleOnFetchAbort', async () => {
   let n = 0
   const c = new LRUCache<number, string>({
     max: 3,
-    ttl: 10,
+    ttl: 1000,
     allowStale: true,
     allowStaleOnFetchAbort: true,
     fetchMethod: (_k, _v, { signal }) =>
@@ -97,7 +97,7 @@ test('abort mid-fetch with allowStaleOnFetchAbort', async () => {
   c.set(1, 'stale')
   await new Promise(r => setTimeout(r, 15))
   const ac = new AbortController()
-  const p = c.fetch(1, { signal: ac.signal })
+  const p = c.fetch(1, { signal: ac.signal, forceRefresh: true })
   assert.equal(listeners(ac.signal), 1)
   ac.abort(new Error('stop it'))
   assert.equal(await p, 'stale')

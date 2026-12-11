@@ -1,5 +1,15 @@
 # cringe lorg
 
+## Unreleased
+
+- Fetch coalescing tracks each waiting caller separately. Aborting one
+  caller no longer aborts the shared `fetchMethod` while other callers
+  are still waiting; the fetch is aborted only when the last interested
+  caller goes away.
+- `fetch()` never returns a value after its TTL has expired. A refresh
+  waits for the new result (or fails), and an expired value is not kept
+  as a fallback after the refresh fails.
+
 ## 11.6
 
 - Add the `staleFetchTimeout` option. When a `fetch()` refreshes

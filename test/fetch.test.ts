@@ -45,11 +45,13 @@ test('asynchronous fetching', async () => {
   assert.equal(v2, 0, 'got same cached value')
   assert.snapshot(cleanStatus(s2), 'status 2')
 
-  await clock.tick(10)
-
   const s3 = getStatusObj()
-  const v3 = await c.fetch('key', { allowStale: true, status: s3 })
-  assert.equal(v3, 0, 'fetch while stale, allowStale, get stale data')
+  const v3 = await c.fetch('key', {
+    allowStale: true,
+    forceRefresh: true,
+    status: s3,
+  })
+  assert.equal(v3, 0, 'fetch while refreshing, allowStale, get old data')
   assert.snapshot(cleanStatus(s3), 'status 3')
   const s31 = getStatusObj()
   assert.equal(
@@ -67,13 +69,14 @@ test('asynchronous fetching', async () => {
   assert.equal(v5, 1, 'fetch while not stale, just get from cache')
   assert.snapshot(cleanStatus(s5), 'status 5')
 
-  await clock.tick(10)
-
-  const v6 = await c.fetch('key', { allowStale: true })
+  const v6 = await c.fetch('key', {
+    allowStale: true,
+    forceRefresh: true,
+  })
   assert.equal(
     v6,
     1,
-    'fetch while stale, starts new fetch, return stale data',
+    'fetch while refreshing, starts new fetch, return old data',
   )
   const e = expose(c)
   const v = e.valList[0]
@@ -94,12 +97,13 @@ test('asynchronous fetching', async () => {
   })
   assert.equal(v7, 2, 'fetch completed, so get new data')
 
-  await clock.tick(100)
-
-  const v8 = await c.fetch('key', { allowStale: true })
+  const v8 = await c.fetch('key', {
+    allowStale: true,
+    forceRefresh: true,
+  })
   const v9 = c.get('key', { allowStale: true })
-  assert.equal(v8, 2, 'fetch returned stale while fetching')
-  assert.equal(v9, 2, 'get() returned stale while fetching')
+  assert.equal(v8, 2, 'fetch returned old value while refreshing')
+  assert.equal(v9, 2, 'get() returned old value while refreshing')
 
   const v10 = c.fetch('key2')
   const v11 = c.get('key2')
@@ -285,28 +289,27 @@ test('fetchMethod throws', async () => {
   cache.set('b', 2, { status: s() })
   await clock.tick(20)
   await Promise.resolve().then(() => {})
-  const a = await Promise.all([
-    cache.fetch('a', { status: s() }),
-    cache.fetch('a', { status: s() }),
-    cache.fetch('a', { status: s() }),
-  ])
-  assert.deepEqual(a, [1, 1, 1])
-  // clock advances, promise rejects
-  await clock.tick(20)
-  await Promise.resolve().then(() => {})
+  await assert.rejects(
+    Promise.all([
+      cache.fetch('a', { status: s() }),
+      cache.fetch('a', { status: s() }),
+      cache.fetch('a', { status: s() }),
+    ]),
+    { message: 'fetch failure' },
+  )
   assert.equal(
     cache.get('a', { status: s() }),
     undefined,
     'removed from cache',
   )
-  const b = await Promise.all([
-    cache.fetch('b', { status: s() }),
-    cache.fetch('b', { status: s() }),
-    cache.fetch('b', { status: s() }),
-  ])
-  assert.deepEqual(b, [2, 2, 2])
-  await clock.tick(20)
-  await Promise.resolve().then(() => {})
+  await assert.rejects(
+    Promise.all([
+      cache.fetch('b', { status: s() }),
+      cache.fetch('b', { status: s() }),
+      cache.fetch('b', { status: s() }),
+    ]),
+    { message: 'fetch failure' },
+  )
   assert.equal(
     cache.get('b', { status: s() }),
     undefined,
@@ -353,28 +356,19 @@ test('fetchMethod throws, noDeleteOnFetchRejection option', async () => {
   cache.set('b', 2)
   await clock.tick(20)
   await Promise.resolve().then(() => {})
-  const a = await Promise.all([
-    cache.fetch('a'),
-    cache.fetch('a'),
-    cache.fetch('a'),
-  ])
-  assert.deepEqual(a, [1, 1, 1])
-  // clock advances, promise rejects
-  await clock.tick(20)
-  await Promise.resolve().then(() => {})
+  await assert.rejects(
+    Promise.all([cache.fetch('a'), cache.fetch('a'), cache.fetch('a')]),
+    { message: 'fetch failure' },
+  )
   const e = expose<string, number, unknown>(cache)
-  assert.equal(e.keyMap.get('a'), 0)
-  assert.equal(e.valList[0], 1, 'promise replaced with stale value')
-  const b = await Promise.all([
-    cache.fetch('b'),
-    cache.fetch('b'),
-    cache.fetch('b'),
-  ])
-  assert.deepEqual(b, [2, 2, 2])
-  await clock.tick(20)
-  await Promise.resolve().then(() => {})
-  assert.equal(e.keyMap.get('b'), 1)
-  assert.equal(e.valList[1], 2, 'promise replaced with stale value')
+  assert.equal(e.keyMap.get('a'), undefined, 'expired value removed')
+  assert.equal(e.valList[0], undefined, 'expired value removed')
+  await assert.rejects(
+    Promise.all([cache.fetch('b'), cache.fetch('b'), cache.fetch('b')]),
+    { message: 'fetch failure' },
+  )
+  assert.equal(e.keyMap.get('b'), undefined, 'expired value removed')
+  assert.equal(e.valList[1], undefined, 'expired value removed')
   cache.delete('a')
   cache.delete('b')
 
@@ -518,13 +512,13 @@ test('allowStaleOnFetchRejection', async () => {
   await clock.tick(11)
   fetchFail = true
   const status: LRUCache.Status<number, number> = {}
-  assert.equal(await c.fetch(1, { status }), 1)
+  await assert.rejects(c.fetch(1, { status }), Error)
   assert.equal(
     status.returnedStale,
-    true,
-    'status reflects returned stale value',
+    undefined,
+    'expired value is not returned',
   )
-  assert.equal(await c.fetch(1), 1)
+  await assert.rejects(c.fetch(1), Error)
   // if we override it, no go
   await assert.rejects(
     c.fetch(1, { allowStaleOnFetchRejection: false }),
@@ -741,7 +735,7 @@ test('abort, but then keep on fetching anyway', async () => {
 
 test('allowStaleOnFetchAbort', async () => {
   const c = new LRUCache<number, number, undefined>({
-    ttl: 10,
+    ttl: 1000,
     max: 10,
     allowStaleOnFetchAbort: true,
     fetchMethod: async (k, _, { signal }) => {
@@ -757,7 +751,7 @@ test('allowStaleOnFetchAbort', async () => {
   c.set(1, 10)
   await clock.tick(100)
   const ac = new AbortController()
-  const p = c.fetch(1, { signal: ac.signal })
+  const p = c.fetch(1, { signal: ac.signal, forceRefresh: true })
   ac.abort(new Error('gimme the stale value'))
   assert.equal(await p, 10)
   assert.equal(
@@ -773,7 +767,7 @@ test('allowStaleOnFetchAbort', async () => {
 test('background update on timeout, return stale', async () => {
   let returnUndefined = false
   const c = new LRUCache<number, number, void>({
-    ttl: 10,
+    ttl: 1000,
     max: 10,
     ignoreFetchAbort: true,
     allowStaleOnFetchAbort: true,
@@ -789,7 +783,7 @@ test('background update on timeout, return stale', async () => {
   c.set(1, 10)
   await clock.tick(100)
   const ac = new AbortController()
-  const p = c.fetch(1, { signal: ac.signal })
+  const p = c.fetch(1, { signal: ac.signal, forceRefresh: true })
   await new Promise<void>(res => queueMicrotask(res))
   assert.match(e.valList[0], { __staleWhileFetching: 10 })
   ac.abort(new Error('gimme the stale value'))
@@ -803,7 +797,7 @@ test('background update on timeout, return stale', async () => {
   await clock.tick(100)
   returnUndefined = true
   const ac2 = new AbortController()
-  const p2 = c.fetch(1, { signal: ac2.signal })
+  const p2 = c.fetch(1, { signal: ac2.signal, forceRefresh: true })
   await new Promise<void>(res => queueMicrotask(res))
   assert.match(e.valList[0], { __staleWhileFetching: 99 })
   ac2.abort(new Error('gimme stale 99'))
@@ -976,7 +970,7 @@ test('refetch after aborted fetch rejects later', async () => {
   let calls = 0
   let fail = true
   const c = new LRUCache<number, number, void>({
-    ttl: 10,
+    ttl: 1000,
     max: 10,
     ignoreFetchAbort: true,
     allowStaleOnFetchAbort: true,
@@ -992,7 +986,7 @@ test('refetch after aborted fetch rejects later', async () => {
   c.set(1, 10)
   await clock.tick(100)
   const ac = new AbortController()
-  const p = c.fetch(1, { signal: ac.signal })
+  const p = c.fetch(1, { signal: ac.signal, forceRefresh: true })
   await new Promise<void>(res => queueMicrotask(res))
   ac.abort(new Error('gimme the stale value'))
   assert.equal(await p, 10)
@@ -1000,7 +994,7 @@ test('refetch after aborted fetch rejects later', async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve()
   assert.equal(e.valList[0], 10, 'pending promise replaced by stale value')
   fail = false
-  const p2 = c.fetch(1)
+  const p2 = c.fetch(1, { forceRefresh: true })
   await clock.tick(100)
   assert.equal(await p2, 1, 'fetchMethod called again')
   assert.equal(calls, 2)
@@ -1008,7 +1002,7 @@ test('refetch after aborted fetch rejects later', async () => {
 
 test('aborted fetch rejects later, no stale value kept', async () => {
   const c = new LRUCache<number, number, void>({
-    ttl: 10,
+    ttl: 1000,
     max: 10,
     ignoreFetchAbort: true,
     allowStaleOnFetchAbort: true,
@@ -1020,7 +1014,7 @@ test('aborted fetch rejects later, no stale value kept', async () => {
   c.set(1, 10)
   await clock.tick(100)
   const ac = new AbortController()
-  const p = c.fetch(1, { signal: ac.signal })
+  const p = c.fetch(1, { signal: ac.signal, forceRefresh: true })
   await new Promise<void>(res => queueMicrotask(res))
   ac.abort(new Error('gimme the stale value'))
   assert.equal(await p, 10)
@@ -1031,7 +1025,7 @@ test('aborted fetch rejects later, no stale value kept', async () => {
 
 test('aborted fetch rejects later, after the entry is replaced', async () => {
   const c = new LRUCache<number, number, void>({
-    ttl: 10,
+    ttl: 1000,
     max: 10,
     ignoreFetchAbort: true,
     allowStaleOnFetchAbort: true,
@@ -1043,7 +1037,7 @@ test('aborted fetch rejects later, after the entry is replaced', async () => {
   c.set(1, 10)
   await clock.tick(100)
   const ac = new AbortController()
-  const p = c.fetch(1, { signal: ac.signal })
+  const p = c.fetch(1, { signal: ac.signal, forceRefresh: true })
   await new Promise<void>(res => queueMicrotask(res))
   ac.abort(new Error('gimme the stale value'))
   assert.equal(await p, 10)
@@ -1177,7 +1171,7 @@ describe('staleFetchTimeout', () => {
   ) => {
     const s = setup(opts)
     s.c.set(1, 1)
-    await clock.tick(1100)
+    await clock.tick(900)
     return s
   }
 
@@ -1210,7 +1204,7 @@ describe('staleFetchTimeout', () => {
     const { c, state } = await setupStale()
     state.delay = 10
     const s: LRUCache.Status<number, number> = {}
-    const p = c.fetch(1, { status: s })
+    const p = c.fetch(1, { status: s, forceRefresh: true })
     await clock.tick(10)
     assert.equal(await p, 101)
     assert.equal(s.fetchTimedOut, undefined)
@@ -1222,7 +1216,7 @@ describe('staleFetchTimeout', () => {
   test('timeout: stale value, updated in the background', async () => {
     const { c, state } = await setupStale()
     const s: LRUCache.Status<number, number> = {}
-    const p = c.fetch(1, { status: s })
+    const p = c.fetch(1, { status: s, forceRefresh: true })
     await clock.tick(50)
     assert.equal(await p, 1)
     assert.equal(s.fetchTimedOut, true)
@@ -1240,13 +1234,13 @@ describe('staleFetchTimeout', () => {
   test('timeout, then rejection: refetch next time', async () => {
     const { c, state } = await setupStale()
     state.fail = true
-    const p = c.fetch(1)
+    const p = c.fetch(1, { forceRefresh: true })
     await clock.tick(50)
     assert.equal(await p, 1)
     await clock.tick(50)
     assert.equal(c.has(1), false, 'deleted after the late rejection')
     state.fail = false
-    const p2 = c.fetch(1)
+    const p2 = c.fetch(1, { forceRefresh: true })
     await clock.tick(100)
     assert.equal(await p2, 102, 'fetchMethod called again')
   })
@@ -1256,14 +1250,14 @@ describe('staleFetchTimeout', () => {
       noDeleteOnFetchRejection: true,
     })
     state.fail = true
-    const p = c.fetch(1)
+    const p = c.fetch(1, { forceRefresh: true })
     await clock.tick(50)
     assert.equal(await p, 1)
     await clock.tick(50)
     assert.equal(c.peek(1, { allowStale: true }), 1, 'kept stale value')
     state.fail = false
     state.delay = 10
-    const p2 = c.fetch(1)
+    const p2 = c.fetch(1, { forceRefresh: true })
     await clock.tick(10)
     assert.equal(await p2, 102, 'fetchMethod called again')
   })
@@ -1271,12 +1265,16 @@ describe('staleFetchTimeout', () => {
   test('timeout, then abort: fetch() not affected', async () => {
     const { c, state } = await setupStale()
     const ac = new AbortController()
-    const p = c.fetch(1, { signal: ac.signal })
+    const p = c.fetch(1, { signal: ac.signal, forceRefresh: true })
     await clock.tick(50)
     assert.equal(await p, 1)
     assert.equal(state.signal?.aborted, false)
     ac.abort(new Error('too late'))
-    assert.equal(state.signal?.aborted, true, 'fetchMethod sees the abort')
+    assert.equal(
+      state.signal?.aborted,
+      false,
+      'a settled fetch is not aborted by one caller',
+    )
     await clock.tick(50)
     assert.equal(c.get(1), 101)
   })
@@ -1284,7 +1282,7 @@ describe('staleFetchTimeout', () => {
   test('abort before timeout', async () => {
     const { c } = await setupStale()
     const ac = new AbortController()
-    const p = c.fetch(1, { signal: ac.signal })
+    const p = c.fetch(1, { signal: ac.signal, forceRefresh: true })
     ac.abort(new Error('nope'))
     await assert.rejects(p, { message: 'nope' })
     await clock.tick(100)
@@ -1293,7 +1291,7 @@ describe('staleFetchTimeout', () => {
   test('ignored abort before timeout: the timeout still applies', async () => {
     const { c } = await setupStale({ ignoreFetchAbort: true })
     const ac = new AbortController()
-    const p = c.fetch(1, { signal: ac.signal })
+    const p = c.fetch(1, { signal: ac.signal, forceRefresh: true })
     ac.abort(new Error('ignored'))
     await clock.tick(50)
     assert.equal(await p, 1)
@@ -1304,7 +1302,7 @@ describe('staleFetchTimeout', () => {
   test('signal aborted before the fetch, allowStaleOnFetchAbort', async () => {
     const { c } = await setupStale({ allowStaleOnFetchAbort: true })
     const signal = AbortSignal.abort(new Error('already'))
-    assert.equal(await c.fetch(1, { signal }), 1)
+    assert.equal(await c.fetch(1, { signal, forceRefresh: true }), 1)
     await clock.tick(100)
     assert.equal(c.get(1), 101, 'updated when the fetchMethod resolved')
   })
@@ -1312,10 +1310,12 @@ describe('staleFetchTimeout', () => {
   test('per-call option', async () => {
     const { c } = await setupStale()
     let done = false
-    const p = c.fetch(1, { staleFetchTimeout: 0 }).then(v => {
-      done = true
-      return v
-    })
+    const p = c
+      .fetch(1, { staleFetchTimeout: 0, forceRefresh: true })
+      .then(v => {
+        done = true
+        return v
+      })
     await clock.tick(50)
     assert.equal(done, false)
     await clock.tick(50)
@@ -1332,8 +1332,8 @@ describe('staleFetchTimeout', () => {
       },
     })
     c.set(1, 1)
-    await clock.tick(1100)
-    const p = c.fetch(1)
+    await clock.tick(900)
+    const p = c.fetch(1, { forceRefresh: true })
     await clock.tick(50)
     assert.equal(await p, 1)
     await clock.tick(50)

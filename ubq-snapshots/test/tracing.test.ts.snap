@@ -249,10 +249,10 @@ exports[`aborted fetch rejects later, after the entry is replaced > metrics 1`] 
     key: 1,
     now: 1,
     op: 'set',
-    remainingTTL: 10,
+    remainingTTL: 1000,
     set: 'add',
     start: 1,
-    ttl: 10,
+    ttl: 1000,
     value: 10
   },
   {
@@ -261,28 +261,21 @@ exports[`aborted fetch rejects later, after the entry is replaced > metrics 1`] 
     now: 101,
     oldValue: 10,
     op: 'set',
-    remainingTTL: 10,
+    remainingTTL: 1000,
     set: 'replace',
     start: 101,
-    ttl: 10,
+    ttl: 1000,
     value: 20
   },
   {
     cache: '[object LRUCache]',
-    delete: 'expire',
-    key: 1,
-    op: 'delete'
-  },
-  {
-    cache: '[object LRUCache]',
-    get: 'stale',
+    get: 'hit',
     key: 1,
     now: 301,
     op: 'get',
-    remainingTTL: -190,
-    returnedStale: true,
+    remainingTTL: 800,
     start: 101,
-    ttl: 10,
+    ttl: 1000,
     value: 20
   }
 ]
@@ -293,10 +286,11 @@ exports[`aborted fetch rejects later, after the entry is replaced > traces 1`] =
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchAborted: true,
       fetchDispatched: true,
       fetchError: 'Error: gimme the stale value',
+      forceRefresh: true,
       key: 1,
       op: 'fetch',
       result: 10,
@@ -320,10 +314,10 @@ exports[`aborted fetch rejects later, no stale value kept > metrics 1`] = `
     key: 1,
     now: 1,
     op: 'set',
-    remainingTTL: 10,
+    remainingTTL: 1000,
     set: 'add',
     start: 1,
-    ttl: 10,
+    ttl: 1000,
     value: 10
   },
   {
@@ -346,10 +340,11 @@ exports[`aborted fetch rejects later, no stale value kept > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchAborted: true,
       fetchDispatched: true,
       fetchError: 'Error: gimme the stale value',
+      forceRefresh: true,
       key: 1,
       op: 'fetch',
       result: 10,
@@ -500,22 +495,21 @@ exports[`allowStaleOnFetchAbort > metrics 1`] = `
     key: 1,
     now: 1,
     op: 'set',
-    remainingTTL: 10,
+    remainingTTL: 1000,
     set: 'add',
     start: 1,
-    ttl: 10,
+    ttl: 1000,
     value: 10
   },
   {
     cache: '[object LRUCache]',
-    get: 'stale',
+    get: 'hit',
     key: 1,
     now: 101,
     op: 'get',
-    remainingTTL: -90,
-    returnedStale: true,
+    remainingTTL: 900,
     start: 1,
-    ttl: 10,
+    ttl: 1000,
     value: 10
   },
   {
@@ -524,10 +518,10 @@ exports[`allowStaleOnFetchAbort > metrics 1`] = `
     now: 101,
     oldValue: 10,
     op: 'set',
-    remainingTTL: 10,
+    remainingTTL: 1000,
     set: 'replace',
     start: 101,
-    ttl: 10,
+    ttl: 1000,
     value: 100
   },
   {
@@ -536,9 +530,9 @@ exports[`allowStaleOnFetchAbort > metrics 1`] = `
     key: 1,
     now: 101,
     op: 'get',
-    remainingTTL: 10,
+    remainingTTL: 1000,
     start: 101,
-    ttl: 10,
+    ttl: 1000,
     value: 100
   }
 ]
@@ -549,11 +543,12 @@ exports[`allowStaleOnFetchAbort > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchAborted: true,
       fetchDispatched: true,
       fetchError: 'Error: gimme the stale value',
       fetchResolved: true,
+      forceRefresh: true,
       key: 1,
       op: 'fetch',
       result: 10,
@@ -570,16 +565,15 @@ exports[`allowStaleOnFetchAbort > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
-      fetchAborted: true,
-      fetchDispatched: true,
-      fetchError: 'Error: replaced',
-      fetchResolved: true,
+      fetch: 'hit',
       key: 1,
+      now: 101,
       op: 'fetch',
+      remainingTTL: 900,
       result: 10,
-      returnedStale: true,
-      trace: true
+      start: 1,
+      trace: true,
+      ttl: 1000
     },
     [
       'start',
@@ -659,6 +653,18 @@ exports[`allowStaleOnFetchRejection > metrics 1`] = `
   },
   {
     cache: '[object LRUCache]',
+    delete: 'fetch',
+    key: 1,
+    op: 'delete'
+  },
+  {
+    cache: '[object LRUCache]',
+    delete: 'fetch',
+    key: 1,
+    op: 'delete'
+  },
+  {
+    cache: '[object LRUCache]',
     get: 'miss',
     key: 1,
     op: 'get'
@@ -696,39 +702,19 @@ exports[`allowStaleOnFetchRejection > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
+      error: 'Error: fetch rejection',
       fetch: 'stale',
       fetchDispatched: true,
       fetchError: 'Error: fetch rejection',
       fetchRejected: true,
       key: 1,
       op: 'fetch',
-      result: 1,
-      returnedStale: true,
       trace: true
     },
     [
       'start',
       'end',
-      'asyncStart',
-      'asyncEnd'
-    ]
-  ],
-  [
-    {
-      cache: '[object LRUCache]',
-      fetch: 'stale',
-      fetchDispatched: true,
-      fetchError: 'Error: fetch rejection',
-      fetchRejected: true,
-      key: 1,
-      op: 'fetch',
-      result: 1,
-      returnedStale: true,
-      trace: true
-    },
-    [
-      'start',
-      'end',
+      'error',
       'asyncStart',
       'asyncEnd'
     ]
@@ -737,7 +723,27 @@ exports[`allowStaleOnFetchRejection > traces 1`] = `
     {
       cache: '[object LRUCache]',
       error: 'Error: fetch rejection',
-      fetch: 'stale',
+      fetch: 'miss',
+      fetchDispatched: true,
+      fetchError: 'Error: fetch rejection',
+      fetchRejected: true,
+      key: 1,
+      op: 'fetch',
+      trace: true
+    },
+    [
+      'start',
+      'end',
+      'error',
+      'asyncStart',
+      'asyncEnd'
+    ]
+  ],
+  [
+    {
+      cache: '[object LRUCache]',
+      error: 'Error: fetch rejection',
+      fetch: 'miss',
       fetchDispatched: true,
       fetchError: 'Error: fetch rejection',
       fetchRejected: true,
@@ -760,13 +766,12 @@ exports[`asynchronous fetching > metrics 1`] = `
 [
   {
     cache: '[object LRUCache]',
-    get: 'stale-fetching',
+    get: 'fetching',
     key: 'key',
-    now: 121,
+    now: 1,
     op: 'get',
-    remainingTTL: -95,
-    returnedStale: true,
-    start: 21,
+    remainingTTL: 5,
+    start: 1,
     ttl: 5,
     value: 2
   },
@@ -774,20 +779,20 @@ exports[`asynchronous fetching > metrics 1`] = `
     cache: '[object LRUCache]',
     get: 'fetching',
     key: 'key2',
-    now: 121,
+    now: 1,
     op: 'get',
     remainingTTL: 5,
-    start: 121,
+    start: 1,
     ttl: 5
   },
   {
     cache: '[object LRUCache]',
     get: 'hit',
     key: 'key2',
-    now: 121,
+    now: 1,
     op: 'get',
     remainingTTL: 5,
-    start: 121,
+    start: 1,
     ttl: 5,
     value: 0
   },
@@ -806,11 +811,11 @@ exports[`asynchronous fetching > metrics 1`] = `
   {
     cache: '[object LRUCache]',
     key: 'key5',
-    now: 121,
+    now: 1,
     op: 'set',
     remainingTTL: 105,
     set: 'add',
-    start: 221,
+    start: 101,
     ttl: 5,
     value: 0
   },
@@ -818,31 +823,31 @@ exports[`asynchronous fetching > metrics 1`] = `
     cache: '[object LRUCache]',
     get: 'stale-fetching',
     key: 'key4',
-    now: 321,
+    now: 201,
     op: 'get',
     remainingTTL: -95,
-    start: 221,
+    start: 101,
     ttl: 5
   },
   {
     cache: '[object LRUCache]',
     get: 'fetching',
     key: 'key6',
-    now: 321,
+    now: 201,
     op: 'get',
     remainingTTL: 105,
-    start: 421,
+    start: 301,
     ttl: 5
   },
   {
     cache: '[object LRUCache]',
     get: 'stale-fetching',
     key: 'key6',
-    now: 621,
+    now: 501,
     op: 'get',
     remainingTTL: -95,
     returnedStale: true,
-    start: 521,
+    start: 401,
     ttl: 5,
     value: 0
   }
@@ -850,7 +855,7 @@ exports[`asynchronous fetching > metrics 1`] = `
 `
 
 exports[`asynchronous fetching > safe to stringify dump 1`] = `
-[["key",{"value":1,"ttl":5,"start":11}]]
+[["key",{"value":1,"ttl":5,"start":1}]]
 `
 
 exports[`asynchronous fetching > status 1 1`] = `
@@ -891,12 +896,12 @@ exports[`asynchronous fetching > status 2 1`] = `
 exports[`asynchronous fetching > status 3 1`] = `
 {
   cache: '[object LRUCache]',
-  fetch: 'stale',
+  fetch: 'refresh',
   fetchDispatched: true,
+  forceRefresh: true,
   key: 'key',
   op: 'fetch',
   result: 0,
-  returnedStale: true,
   trace: true
 }
 `
@@ -929,11 +934,11 @@ exports[`asynchronous fetching > status 5 1`] = `
   cache: '[object LRUCache]',
   fetch: 'hit',
   key: 'key',
-  now: 11,
+  now: 1,
   op: 'fetch',
   remainingTTL: 5,
   result: 1,
-  start: 11,
+  start: 1,
   trace: true,
   ttl: 5
 }
@@ -989,19 +994,19 @@ exports[`asynchronous fetching > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchDispatched: true,
       fetchResolved: true,
       fetchUpdated: true,
+      forceRefresh: true,
       key: 'key',
-      now: 11,
+      now: 1,
       oldValue: 0,
       op: 'fetch',
       remainingTTL: 5,
       result: 0,
-      returnedStale: true,
       set: 'replace',
-      start: 11,
+      start: 1,
       trace: true,
       ttl: 5,
       value: 1
@@ -1051,11 +1056,11 @@ exports[`asynchronous fetching > traces 1`] = `
       cache: '[object LRUCache]',
       fetch: 'hit',
       key: 'key',
-      now: 11,
+      now: 1,
       op: 'fetch',
       remainingTTL: 5,
       result: 1,
-      start: 11,
+      start: 1,
       trace: true,
       ttl: 5
     },
@@ -1069,19 +1074,19 @@ exports[`asynchronous fetching > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchDispatched: true,
       fetchResolved: true,
       fetchUpdated: true,
+      forceRefresh: true,
       key: 'key',
-      now: 21,
+      now: 1,
       oldValue: 1,
       op: 'fetch',
       remainingTTL: 5,
       result: 1,
-      returnedStale: true,
       set: 'replace',
-      start: 21,
+      start: 1,
       trace: true,
       ttl: 5,
       value: 2
@@ -1098,11 +1103,11 @@ exports[`asynchronous fetching > traces 1`] = `
       cache: '[object LRUCache]',
       fetch: 'hit',
       key: 'key',
-      now: 21,
+      now: 1,
       op: 'fetch',
       remainingTTL: 5,
       result: 2,
-      start: 21,
+      start: 1,
       trace: true,
       ttl: 5
     },
@@ -1116,19 +1121,19 @@ exports[`asynchronous fetching > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchDispatched: true,
       fetchResolved: true,
       fetchUpdated: true,
+      forceRefresh: true,
       key: 'key',
-      now: 121,
+      now: 1,
       oldValue: 2,
       op: 'fetch',
       remainingTTL: 5,
       result: 2,
-      returnedStale: true,
       set: 'replace',
-      start: 121,
+      start: 1,
       trace: true,
       ttl: 5,
       value: 3
@@ -1148,12 +1153,12 @@ exports[`asynchronous fetching > traces 1`] = `
       fetchResolved: true,
       fetchUpdated: true,
       key: 'key2',
-      now: 121,
+      now: 1,
       op: 'fetch',
       remainingTTL: 5,
       result: 0,
       set: 'add',
-      start: 121,
+      start: 1,
       trace: true,
       ttl: 5,
       value: 0
@@ -1193,12 +1198,12 @@ exports[`asynchronous fetching > traces 1`] = `
       fetchResolved: true,
       fetchUpdated: true,
       key: 'key4',
-      now: 121,
+      now: 1,
       op: 'fetch',
       remainingTTL: 105,
       result: 0,
       set: 'add',
-      start: 221,
+      start: 101,
       trace: true,
       ttl: 5,
       value: 0
@@ -1234,13 +1239,13 @@ exports[`asynchronous fetching > traces 1`] = `
       fetchResolved: true,
       fetchUpdated: true,
       key: 'key5',
-      now: 321,
+      now: 201,
       oldValue: 0,
       op: 'fetch',
       remainingTTL: 5,
       result: 1,
       set: 'replace',
-      start: 321,
+      start: 201,
       trace: true,
       ttl: 5,
       value: 1
@@ -1260,13 +1265,13 @@ exports[`asynchronous fetching > traces 1`] = `
       fetchResolved: true,
       fetchUpdated: true,
       key: 'key4',
-      now: 321,
+      now: 201,
       oldValue: 0,
       op: 'fetch',
       remainingTTL: 105,
       result: 1,
       set: 'replace',
-      start: 421,
+      start: 301,
       trace: true,
       ttl: 5,
       value: 1
@@ -1286,12 +1291,12 @@ exports[`asynchronous fetching > traces 1`] = `
       fetchResolved: true,
       fetchUpdated: true,
       key: 'key6',
-      now: 321,
+      now: 201,
       op: 'fetch',
       remainingTTL: 205,
       result: 0,
       set: 'add',
-      start: 521,
+      start: 401,
       trace: true,
       ttl: 5,
       value: 0
@@ -1311,13 +1316,13 @@ exports[`asynchronous fetching > traces 1`] = `
       fetchResolved: true,
       fetchUpdated: true,
       key: 'key6',
-      now: 621,
+      now: 501,
       oldValue: 0,
       op: 'fetch',
       remainingTTL: 5,
       result: 1,
       set: 'replace',
-      start: 621,
+      start: 501,
       trace: true,
       ttl: 5,
       value: 1
@@ -1339,22 +1344,21 @@ exports[`background update on timeout, return stale > metrics 1`] = `
     key: 1,
     now: 1,
     op: 'set',
-    remainingTTL: 10,
+    remainingTTL: 1000,
     set: 'add',
     start: 1,
-    ttl: 10,
+    ttl: 1000,
     value: 10
   },
   {
     cache: '[object LRUCache]',
-    get: 'stale-fetching',
+    get: 'fetching',
     key: 1,
     now: 101,
     op: 'get',
-    remainingTTL: -90,
-    returnedStale: true,
+    remainingTTL: 900,
     start: 1,
-    ttl: 10,
+    ttl: 1000,
     value: 10
   },
   {
@@ -1363,22 +1367,21 @@ exports[`background update on timeout, return stale > metrics 1`] = `
     now: 301,
     oldValue: 1,
     op: 'set',
-    remainingTTL: 10,
+    remainingTTL: 1000,
     set: 'replace',
     start: 301,
-    ttl: 10,
+    ttl: 1000,
     value: 99
   },
   {
     cache: '[object LRUCache]',
-    get: 'stale-fetching',
+    get: 'fetching',
     key: 1,
     now: 401,
     op: 'get',
-    remainingTTL: -90,
-    returnedStale: true,
+    remainingTTL: 900,
     start: 301,
-    ttl: 10,
+    ttl: 1000,
     value: 99
   }
 ]
@@ -1389,23 +1392,24 @@ exports[`background update on timeout, return stale > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchAborted: true,
       fetchDispatched: true,
       fetchError: 'Error: gimme the stale value',
       fetchResolved: true,
       fetchUpdated: true,
+      forceRefresh: true,
       key: 1,
       now: 201,
       oldValue: 10,
       op: 'fetch',
-      remainingTTL: 10,
+      remainingTTL: 1000,
       result: 10,
       returnedStale: true,
       set: 'replace',
       start: 201,
       trace: true,
-      ttl: 10,
+      ttl: 1000,
       value: 1
     },
     [
@@ -1418,11 +1422,12 @@ exports[`background update on timeout, return stale > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchAborted: true,
       fetchDispatched: true,
       fetchError: 'Error: gimme stale 99',
       fetchResolved: true,
+      forceRefresh: true,
       key: 1,
       op: 'fetch',
       result: 99,
@@ -5010,11 +5015,11 @@ exports[`fetchMethod throws > metrics 1`] = `
   {
     cache: '[object LRUCache]',
     key: 'a',
-    now: 61,
+    now: 21,
     op: 'set',
     remainingTTL: 10,
     set: 'add',
-    start: 61,
+    start: 21,
     ttl: 10,
     value: 99
   },
@@ -5022,10 +5027,10 @@ exports[`fetchMethod throws > metrics 1`] = `
     cache: '[object LRUCache]',
     get: 'hit',
     key: 'a',
-    now: 61,
+    now: 21,
     op: 'get',
     remainingTTL: 10,
-    start: 61,
+    start: 21,
     ttl: 10,
     value: 99
   },
@@ -5064,32 +5069,29 @@ exports[`fetchMethod throws > status updates 1`] = `
   },
   {
     cache: '[object LRUCache]',
+    error: 'Error: fetch failure',
     fetch: 'stale',
     fetchDispatched: true,
     fetchError: 'Error: fetch failure',
     fetchRejected: true,
     key: 'a',
     op: 'fetch',
-    result: 1,
-    returnedStale: true,
     trace: true
   },
   {
     cache: '[object LRUCache]',
+    error: 'Error: fetch failure',
     fetch: 'inflight',
     key: 'a',
     op: 'fetch',
-    result: 1,
-    returnedStale: true,
     trace: true
   },
   {
     cache: '[object LRUCache]',
+    error: 'Error: fetch failure',
     fetch: 'inflight',
     key: 'a',
     op: 'fetch',
-    result: 1,
-    returnedStale: true,
     trace: true
   },
   {
@@ -5100,32 +5102,29 @@ exports[`fetchMethod throws > status updates 1`] = `
   },
   {
     cache: '[object LRUCache]',
+    error: 'Error: fetch failure',
     fetch: 'stale',
     fetchDispatched: true,
     fetchError: 'Error: fetch failure',
     fetchRejected: true,
     key: 'b',
     op: 'fetch',
-    result: 2,
-    returnedStale: true,
     trace: true
   },
   {
     cache: '[object LRUCache]',
+    error: 'Error: fetch failure',
     fetch: 'inflight',
     key: 'b',
     op: 'fetch',
-    result: 2,
-    returnedStale: true,
     trace: true
   },
   {
     cache: '[object LRUCache]',
+    error: 'Error: fetch failure',
     fetch: 'inflight',
     key: 'b',
     op: 'fetch',
-    result: 2,
-    returnedStale: true,
     trace: true
   },
   {
@@ -5148,11 +5147,11 @@ exports[`fetchMethod throws > status updates 1`] = `
   {
     cache: '[object LRUCache]',
     key: 'a',
-    now: 61,
+    now: 21,
     op: 'set',
     remainingTTL: 10,
     set: 'add',
-    start: 61,
+    start: 21,
     ttl: 10,
     value: 99
   },
@@ -5160,10 +5159,10 @@ exports[`fetchMethod throws > status updates 1`] = `
     cache: '[object LRUCache]',
     get: 'hit',
     key: 'a',
-    now: 61,
+    now: 21,
     op: 'get',
     remainingTTL: 10,
-    start: 61,
+    start: 21,
     ttl: 10,
     value: 99
   },
@@ -5186,19 +5185,19 @@ exports[`fetchMethod throws > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
+      error: 'Error: fetch failure',
       fetch: 'stale',
       fetchDispatched: true,
       fetchError: 'Error: fetch failure',
       fetchRejected: true,
       key: 'a',
       op: 'fetch',
-      result: 1,
-      returnedStale: true,
       trace: true
     },
     [
       'start',
       'end',
+      'error',
       'asyncStart',
       'asyncEnd'
     ]
@@ -5206,16 +5205,16 @@ exports[`fetchMethod throws > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
+      error: 'Error: fetch failure',
       fetch: 'inflight',
       key: 'a',
       op: 'fetch',
-      result: 1,
-      returnedStale: true,
       trace: true
     },
     [
       'start',
       'end',
+      'error',
       'asyncStart',
       'asyncEnd'
     ]
@@ -5223,16 +5222,16 @@ exports[`fetchMethod throws > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
+      error: 'Error: fetch failure',
       fetch: 'inflight',
       key: 'a',
       op: 'fetch',
-      result: 1,
-      returnedStale: true,
       trace: true
     },
     [
       'start',
       'end',
+      'error',
       'asyncStart',
       'asyncEnd'
     ]
@@ -5240,19 +5239,19 @@ exports[`fetchMethod throws > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
+      error: 'Error: fetch failure',
       fetch: 'stale',
       fetchDispatched: true,
       fetchError: 'Error: fetch failure',
       fetchRejected: true,
       key: 'b',
       op: 'fetch',
-      result: 2,
-      returnedStale: true,
       trace: true
     },
     [
       'start',
       'end',
+      'error',
       'asyncStart',
       'asyncEnd'
     ]
@@ -5260,16 +5259,16 @@ exports[`fetchMethod throws > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
+      error: 'Error: fetch failure',
       fetch: 'inflight',
       key: 'b',
       op: 'fetch',
-      result: 2,
-      returnedStale: true,
       trace: true
     },
     [
       'start',
       'end',
+      'error',
       'asyncStart',
       'asyncEnd'
     ]
@@ -5277,16 +5276,16 @@ exports[`fetchMethod throws > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
+      error: 'Error: fetch failure',
       fetch: 'inflight',
       key: 'b',
       op: 'fetch',
-      result: 2,
-      returnedStale: true,
       trace: true
     },
     [
       'start',
       'end',
+      'error',
       'asyncStart',
       'asyncEnd'
     ]
@@ -5360,6 +5359,18 @@ exports[`fetchMethod throws, noDeleteOnFetchRejection option > metrics 1`] = `
   },
   {
     cache: '[object LRUCache]',
+    delete: 'fetch',
+    key: 'a',
+    op: 'delete'
+  },
+  {
+    cache: '[object LRUCache]',
+    delete: 'fetch',
+    key: 'b',
+    op: 'delete'
+  },
+  {
+    cache: '[object LRUCache]',
     delete: 'delete',
     key: 'a',
     op: 'delete'
@@ -5373,11 +5384,11 @@ exports[`fetchMethod throws, noDeleteOnFetchRejection option > metrics 1`] = `
   {
     cache: '[object LRUCache]',
     key: 'a',
-    now: 61,
+    now: 21,
     op: 'set',
     remainingTTL: 10,
     set: 'add',
-    start: 61,
+    start: 21,
     ttl: 10,
     value: 99
   },
@@ -5385,10 +5396,10 @@ exports[`fetchMethod throws, noDeleteOnFetchRejection option > metrics 1`] = `
     cache: '[object LRUCache]',
     get: 'hit',
     key: 'a',
-    now: 61,
+    now: 21,
     op: 'get',
     remainingTTL: 10,
-    start: 61,
+    start: 21,
     ttl: 10,
     value: 99
   },
@@ -5406,19 +5417,19 @@ exports[`fetchMethod throws, noDeleteOnFetchRejection option > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
+      error: 'Error: fetch failure',
       fetch: 'stale',
       fetchDispatched: true,
       fetchError: 'Error: fetch failure',
       fetchRejected: true,
       key: 'a',
       op: 'fetch',
-      result: 1,
-      returnedStale: true,
       trace: true
     },
     [
       'start',
       'end',
+      'error',
       'asyncStart',
       'asyncEnd'
     ]
@@ -5426,16 +5437,16 @@ exports[`fetchMethod throws, noDeleteOnFetchRejection option > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
+      error: 'Error: fetch failure',
       fetch: 'inflight',
       key: 'a',
       op: 'fetch',
-      result: 1,
-      returnedStale: true,
       trace: true
     },
     [
       'start',
       'end',
+      'error',
       'asyncStart',
       'asyncEnd'
     ]
@@ -5443,16 +5454,16 @@ exports[`fetchMethod throws, noDeleteOnFetchRejection option > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
+      error: 'Error: fetch failure',
       fetch: 'inflight',
       key: 'a',
       op: 'fetch',
-      result: 1,
-      returnedStale: true,
       trace: true
     },
     [
       'start',
       'end',
+      'error',
       'asyncStart',
       'asyncEnd'
     ]
@@ -5460,19 +5471,19 @@ exports[`fetchMethod throws, noDeleteOnFetchRejection option > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
+      error: 'Error: fetch failure',
       fetch: 'stale',
       fetchDispatched: true,
       fetchError: 'Error: fetch failure',
       fetchRejected: true,
       key: 'b',
       op: 'fetch',
-      result: 2,
-      returnedStale: true,
       trace: true
     },
     [
       'start',
       'end',
+      'error',
       'asyncStart',
       'asyncEnd'
     ]
@@ -5480,16 +5491,16 @@ exports[`fetchMethod throws, noDeleteOnFetchRejection option > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
+      error: 'Error: fetch failure',
       fetch: 'inflight',
       key: 'b',
       op: 'fetch',
-      result: 2,
-      returnedStale: true,
       trace: true
     },
     [
       'start',
       'end',
+      'error',
       'asyncStart',
       'asyncEnd'
     ]
@@ -5497,16 +5508,16 @@ exports[`fetchMethod throws, noDeleteOnFetchRejection option > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
+      error: 'Error: fetch failure',
       fetch: 'inflight',
       key: 'b',
       op: 'fetch',
-      result: 2,
-      returnedStale: true,
       trace: true
     },
     [
       'start',
       'end',
+      'error',
       'asyncStart',
       'asyncEnd'
     ]
@@ -6062,18 +6073,20 @@ exports[`ignored abort resolves to undefined with allowStaleOnFetchRejection > t
   [
     {
       cache: '[object LRUCache]',
+      error: 'Error: aborted',
       fetch: 'miss',
+      fetchAbortIgnored: true,
       fetchAborted: true,
       fetchDispatched: true,
       fetchError: 'Error: aborted',
       key: 'a',
       op: 'fetch',
-      result: undefined,
       trace: true
     },
     [
       'start',
       'end',
+      'error',
       'asyncStart',
       'asyncEnd'
     ]
@@ -6126,6 +6139,7 @@ exports[`ignored abort resolves to undefined with noDeleteOnFetchRejection > tra
       cache: '[object LRUCache]',
       error: 'Error: aborted',
       fetch: 'miss',
+      fetchAbortIgnored: true,
       fetchAborted: true,
       fetchDispatched: true,
       fetchError: 'Error: aborted',
@@ -466373,10 +466387,10 @@ exports[`refetch after aborted fetch rejects later > metrics 1`] = `
     key: 1,
     now: 1,
     op: 'set',
-    remainingTTL: 10,
+    remainingTTL: 1000,
     set: 'add',
     start: 1,
-    ttl: 10,
+    ttl: 1000,
     value: 10
   }
 ]
@@ -466387,10 +466401,11 @@ exports[`refetch after aborted fetch rejects later > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchAborted: true,
       fetchDispatched: true,
       fetchError: 'Error: gimme the stale value',
+      forceRefresh: true,
       key: 1,
       op: 'fetch',
       result: 10,
@@ -466407,20 +466422,21 @@ exports[`refetch after aborted fetch rejects later > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchDispatched: true,
       fetchResolved: true,
       fetchUpdated: true,
+      forceRefresh: true,
       key: 1,
       now: 401,
       oldValue: 10,
       op: 'fetch',
-      remainingTTL: 10,
+      remainingTTL: 1000,
       result: 1,
       set: 'replace',
       start: 401,
       trace: true,
-      ttl: 10,
+      ttl: 1000,
       value: 1
     },
     [
@@ -466541,10 +466557,11 @@ exports[`staleFetchTimeout > abort before timeout > traces 1`] = `
     {
       cache: '[object LRUCache]',
       error: 'Error: nope',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchAborted: true,
       fetchDispatched: true,
       fetchError: 'Error: nope',
+      forceRefresh: true,
       key: 1,
       op: 'fetch',
       trace: true
@@ -466577,10 +466594,10 @@ exports[`staleFetchTimeout > fetchMethod settles in time: fresh value > metrics 
     cache: '[object LRUCache]',
     get: 'hit',
     key: 1,
-    now: 1211,
+    now: 1011,
     op: 'get',
     remainingTTL: 900,
-    start: 1111,
+    start: 911,
     ttl: 1000,
     value: 101
   }
@@ -466592,18 +466609,19 @@ exports[`staleFetchTimeout > fetchMethod settles in time: fresh value > traces 1
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchDispatched: true,
       fetchResolved: true,
       fetchUpdated: true,
+      forceRefresh: true,
       key: 1,
-      now: 1111,
+      now: 911,
       oldValue: 1,
       op: 'fetch',
       remainingTTL: 1000,
       result: 101,
       set: 'replace',
-      start: 1111,
+      start: 911,
       trace: true,
       ttl: 1000,
       value: 101
@@ -466635,10 +466653,10 @@ exports[`staleFetchTimeout > ignored abort before timeout: the timeout still app
     cache: '[object LRUCache]',
     get: 'hit',
     key: 1,
-    now: 1201,
+    now: 1001,
     op: 'get',
     remainingTTL: 1000,
-    start: 1201,
+    start: 1001,
     ttl: 1000,
     value: 101
   }
@@ -466650,20 +466668,24 @@ exports[`staleFetchTimeout > ignored abort before timeout: the timeout still app
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
+      fetchAbortIgnored: true,
+      fetchAborted: true,
       fetchDispatched: true,
+      fetchError: 'Error: ignored',
       fetchResolved: true,
       fetchTimedOut: true,
       fetchUpdated: true,
+      forceRefresh: true,
       key: 1,
-      now: 1201,
+      now: 1001,
       oldValue: 1,
       op: 'fetch',
       remainingTTL: 1000,
       result: 1,
       returnedStale: true,
       set: 'replace',
-      start: 1201,
+      start: 1001,
       trace: true,
       ttl: 1000,
       value: 101
@@ -466741,18 +466763,19 @@ exports[`staleFetchTimeout > per-call option > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchDispatched: true,
       fetchResolved: true,
       fetchUpdated: true,
+      forceRefresh: true,
       key: 1,
-      now: 1201,
+      now: 1001,
       oldValue: 1,
       op: 'fetch',
       remainingTTL: 1000,
       result: 101,
       set: 'replace',
-      start: 1201,
+      start: 1001,
       trace: true,
       ttl: 1000,
       value: 101
@@ -466784,10 +466807,10 @@ exports[`staleFetchTimeout > set in the fetchMethod > metrics 1`] = `
     cache: '[object LRUCache]',
     get: 'hit',
     key: 1,
-    now: 1201,
+    now: 1001,
     op: 'get',
     remainingTTL: 1000,
-    start: 1201,
+    start: 1001,
     ttl: 1000,
     value: 2
   }
@@ -466799,20 +466822,21 @@ exports[`staleFetchTimeout > set in the fetchMethod > traces 1`] = `
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchDispatched: true,
       fetchResolved: true,
       fetchTimedOut: true,
       fetchUpdated: true,
+      forceRefresh: true,
       key: 1,
-      now: 1201,
+      now: 1001,
       oldValue: 1,
       op: 'fetch',
       remainingTTL: 1000,
       result: 1,
       returnedStale: true,
       set: 'replace',
-      start: 1201,
+      start: 1001,
       trace: true,
       ttl: 1000,
       value: 2
@@ -466844,10 +466868,10 @@ exports[`staleFetchTimeout > signal aborted before the fetch, allowStaleOnFetchA
     cache: '[object LRUCache]',
     get: 'hit',
     key: 1,
-    now: 1201,
+    now: 1001,
     op: 'get',
     remainingTTL: 1000,
-    start: 1201,
+    start: 1001,
     ttl: 1000,
     value: 101
   }
@@ -466859,21 +466883,22 @@ exports[`staleFetchTimeout > signal aborted before the fetch, allowStaleOnFetchA
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchAborted: true,
       fetchDispatched: true,
       fetchError: 'Error: already',
       fetchResolved: true,
       fetchUpdated: true,
+      forceRefresh: true,
       key: 1,
-      now: 1201,
+      now: 1001,
       oldValue: 1,
       op: 'fetch',
       remainingTTL: 1000,
       result: 1,
       returnedStale: true,
       set: 'replace',
-      start: 1201,
+      start: 1001,
       trace: true,
       ttl: 1000,
       value: 101
@@ -466905,10 +466930,10 @@ exports[`staleFetchTimeout > timeout, then abort: fetch() not affected > metrics
     cache: '[object LRUCache]',
     get: 'hit',
     key: 1,
-    now: 1201,
+    now: 1001,
     op: 'get',
     remainingTTL: 1000,
-    start: 1201,
+    start: 1001,
     ttl: 1000,
     value: 101
   }
@@ -466920,20 +466945,21 @@ exports[`staleFetchTimeout > timeout, then abort: fetch() not affected > traces 
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchDispatched: true,
       fetchResolved: true,
       fetchTimedOut: true,
       fetchUpdated: true,
+      forceRefresh: true,
       key: 1,
-      now: 1201,
+      now: 1001,
       oldValue: 1,
       op: 'fetch',
       remainingTTL: 1000,
       result: 1,
       returnedStale: true,
       set: 'replace',
-      start: 1201,
+      start: 1001,
       trace: true,
       ttl: 1000,
       value: 101
@@ -466976,9 +467002,10 @@ exports[`staleFetchTimeout > timeout, then rejection, noDeleteOnFetchRejection >
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchDispatched: true,
       fetchTimedOut: true,
+      forceRefresh: true,
       key: 1,
       op: 'fetch',
       result: 1,
@@ -466995,18 +467022,19 @@ exports[`staleFetchTimeout > timeout, then rejection, noDeleteOnFetchRejection >
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchDispatched: true,
       fetchResolved: true,
       fetchUpdated: true,
+      forceRefresh: true,
       key: 1,
-      now: 1211,
+      now: 1011,
       oldValue: 1,
       op: 'fetch',
       remainingTTL: 1000,
       result: 102,
       set: 'replace',
-      start: 1211,
+      start: 1011,
       trace: true,
       ttl: 1000,
       value: 102
@@ -467054,9 +467082,10 @@ exports[`staleFetchTimeout > timeout, then rejection: refetch next time > traces
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchDispatched: true,
       fetchTimedOut: true,
+      forceRefresh: true,
       key: 1,
       op: 'fetch',
       result: 1,
@@ -467077,13 +467106,14 @@ exports[`staleFetchTimeout > timeout, then rejection: refetch next time > traces
       fetchDispatched: true,
       fetchResolved: true,
       fetchUpdated: true,
+      forceRefresh: true,
       key: 1,
-      now: 1301,
+      now: 1101,
       op: 'fetch',
       remainingTTL: 1000,
       result: 102,
       set: 'add',
-      start: 1301,
+      start: 1101,
       trace: true,
       ttl: 1000,
       value: 102
@@ -467115,10 +467145,10 @@ exports[`staleFetchTimeout > timeout: stale value, updated in the background > m
     cache: '[object LRUCache]',
     get: 'hit',
     key: 1,
-    now: 1201,
+    now: 1001,
     op: 'get',
     remainingTTL: 1000,
-    start: 1201,
+    start: 1001,
     ttl: 1000,
     value: 101
   }
@@ -467130,20 +467160,21 @@ exports[`staleFetchTimeout > timeout: stale value, updated in the background > t
   [
     {
       cache: '[object LRUCache]',
-      fetch: 'stale',
+      fetch: 'refresh',
       fetchDispatched: true,
       fetchResolved: true,
       fetchTimedOut: true,
       fetchUpdated: true,
+      forceRefresh: true,
       key: 1,
-      now: 1201,
+      now: 1001,
       oldValue: 1,
       op: 'fetch',
       remainingTTL: 1000,
       result: 1,
       returnedStale: true,
       set: 'replace',
-      start: 1201,
+      start: 1001,
       trace: true,
       ttl: 1000,
       value: 101
